@@ -61,8 +61,11 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/share/swift /usr/local/share/boost /usr/lib/jvm /usr/local/lib/node_modules \
+            /opt/microsoft /usr/share/miniconda /usr/local/graalvm /usr/local/.ghcup
           sudo apt-get clean
+          sudo swapoff -a || true
           df -h /
 
       - name: Install build dependencies
@@ -202,10 +205,15 @@ jobs:
           make -j"$(nproc)" 2>&1 | tee build.log || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "===== 构建失败 (rc=$rc)，定位失败包 ====="
-            grep -n -E "failed to build|Error [0-9]|make\[[0-9]+\]: \*\*\*" build.log | tail -20 || true
-            echo "===== 失败包构建日志 ====="
-            for f in $(find logs -name "*.txt" -size +0 2>/dev/null | head -5); do
-              echo "--- $f"; tail -80 "$f"
+            grep -E "ERROR: package/.* failed to build" build.log | tail -5 || true
+            failpkg=$(grep -oE "ERROR: package/[^ ]+ failed to build" build.log | tail -1 | sed -E 's#ERROR: (.*) failed to build#\1#')
+            if [ -n "$failpkg" ]; then
+              echo "===== 单包详细日志: $failpkg ====="
+              make "$failpkg/compile" V=s -j1 2>&1 | tail -150 || true
+            fi
+            echo "===== 磁盘使用 ====="; df -h / || true
+            for f in $(find logs -type f -name "*.txt" 2>/dev/null | tail -5); do
+              echo "--- $f"; tail -60 "$f"
             done
             exit "$rc"
           fi
@@ -217,7 +225,7 @@ jobs:
           name: zwrt-f7005mv3-logs-${{ steps.ver.outputs.version }}
           path: |
             build.log
-            logs/**/*.txt
+            logs
           if-no-files-found: ignore
           retention-days: 7
 
