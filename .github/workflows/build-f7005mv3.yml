@@ -297,6 +297,11 @@ jobs:
         run: |
           set -euo pipefail
           cd release
+          if [ -d release ]; then
+            shopt -s dotglob
+            mv release/* .
+            rmdir release
+          fi
           ls -lh
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" ./*.bin ./sha256sums \
