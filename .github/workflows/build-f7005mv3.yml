@@ -112,6 +112,26 @@ jobs:
             "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
           tail -n 4 include/version.mk
 
+      - name: Patch feeds
+        run: |
+          python3 - <<'PY'
+          p = "feeds/packages/libs/libffi/Makefile"
+          s = open(p).read()
+          old = "\t$(CP) \\\n\t\t$(PKG_BUILD_DIR)/$(GNU_TARGET_NAME)*/fficonfig.h"
+          new = "\t-$(CP) \\\n\t\t$(PKG_BUILD_DIR)/*/fficonfig.h"
+          if old in s:
+              s = s.replace(old, new)
+              print("patched (exact)")
+          else:
+              s = s.replace("$(PKG_BUILD_DIR)/$(GNU_TARGET_NAME)*/fficonfig.h",
+                            "$(PKG_BUILD_DIR)/*/fficonfig.h")
+              s = s.replace("\t$(CP) \\\n\t\t$(PKG_BUILD_DIR)/*/fficonfig.h",
+                            "\t-$(CP) \\\n\t\t$(PKG_BUILD_DIR)/*/fficonfig.h")
+              print("patched (fallback)")
+          open(p, "w").write(s)
+          PY
+          grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
+
       - name: Configure F7005MV3
         env:
           EXTRA_PLUGINS: ${{ inputs.plugins }}
