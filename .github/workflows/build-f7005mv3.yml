@@ -143,6 +143,9 @@ jobs:
           CONFIG_PACKAGE_luci-app-upnp=y
           CONFIG_PACKAGE_luci-app-sqm=y
 
+          # ---- 关闭 ruby YJIT：否则 ruby 会拉入 rust/host（rust 1.96 在 ubuntu-24.04 上 host 编译失败）----
+          # CONFIG_RUBY_ENABLE_YJIT is not set
+
           # ---- 中文界面 ----
           CONFIG_LUCI_LANG_zh_Hans=y
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
@@ -157,6 +160,15 @@ jobs:
           fi
 
           make defconfig
+
+          # 强制关闭 ruby YJIT（避免 rust/host 被拉入）
+          if grep -q '^CONFIG_RUBY_ENABLE_YJIT=y' .config; then
+            sed -i 's/^CONFIG_RUBY_ENABLE_YJIT=y/# CONFIG_RUBY_ENABLE_YJIT is not set/' .config
+            make defconfig
+          fi
+          echo "RUBY_ENABLE_YJIT=y 次数: $(grep -c '^CONFIG_RUBY_ENABLE_YJIT=y' .config || true)"
+          echo "rust host 依赖来源:"
+          grep -rl --include=Makefile 'rust/host' package/feeds feeds 2>/dev/null | head -10 || true
 
           echo "===== 关键配置校验 ====="
           miss=0
@@ -186,7 +198,28 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee build.log
+          rc=0
+          make -j"$(nproc)" 2>&1 | tee build.log || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "===== 构建失败 (rc=$rc)，定位失败包 ====="
+            grep -n -E "failed to build|Error [0-9]|make\[[0-9]+\]: \*\*\*" build.log | tail -20 || true
+            echo "===== 失败包构建日志 ====="
+            for f in $(find logs -name "*.txt" -size +0 2>/dev/null | head -5); do
+              echo "--- $f"; tail -80 "$f"
+            done
+            exit "$rc"
+          fi
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-f7005mv3-logs-${{ steps.ver.outputs.version }}
+          path: |
+            build.log
+            logs/**/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect images
         id: pack
