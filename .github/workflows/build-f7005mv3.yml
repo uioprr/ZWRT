@@ -60,14 +60,30 @@ jobs:
           else
             echo "merging upstream/master into fork"
             if ! git merge --no-edit upstream/master; then
-              echo "merge conflict detected, retry preferring upstream version"
-              git merge --abort || true
-              git merge --no-edit -X theirs upstream/master
+              echo "conflicts detected, resolving in favour of upstream"
+              while read -r f; do
+                [ -z "$f" ] && continue
+                if git cat-file -e "upstream/master:$f" 2>/dev/null; then
+                  git checkout --theirs -- "$f"
+                  git add -- "$f"
+                else
+                  git rm -q -- "$f"
+                fi
+              done < <(git diff --name-only --diff-filter=U)
+              git commit --no-edit
             fi
+          fi
+          echo "removing upstream helper workflows that we do not want"
+          git rm -q --ignore-unmatch \
+            .github/workflows/zwrt-ci-gate.yml \
+            .github/workflows/issue-auto-close-resolved.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "ci: drop upstream helper workflows" --no-verify
           fi
           echo "--- build source ---"
           git log -1 --format='HEAD %h %ci %s'
           git log -1 --format='UPSTREAM %h %ci %s' upstream/master
+          ls .github/workflows/
 
       - name: Resolve version
         id: ver
