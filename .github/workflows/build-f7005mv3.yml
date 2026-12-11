@@ -20,6 +20,11 @@ on:
         required: true
         default: true
         type: boolean
+      upstream_ref:
+        description: '上游 fxfall/ZWRT 的同步分支（master / next）'
+        required: false
+        default: 'next'
+        type: string
 
 permissions:
   contents: read
@@ -54,16 +59,19 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/fxfall/ZWRT.git 2>/dev/null || \
             git remote set-url upstream https://github.com/fxfall/ZWRT.git
-          git fetch --no-tags upstream master
-          if git merge-base --is-ancestor upstream/master HEAD; then
-            echo "fork already contains upstream/master"
+          UPSTREAM_REF="${{ inputs.upstream_ref }}"
+          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=master; fi
+          echo "syncing upstream branch: $UPSTREAM_REF"
+          git fetch --no-tags upstream "$UPSTREAM_REF"
+          if git merge-base --is-ancestor "upstream/${UPSTREAM_REF}" HEAD; then
+            echo "fork already contains upstream/${UPSTREAM_REF}"
           else
-            echo "merging upstream/master into fork"
-            if ! git merge --no-edit upstream/master; then
+            echo "merging upstream/${UPSTREAM_REF} into fork"
+            if ! git merge --no-edit "upstream/${UPSTREAM_REF}"; then
               echo "conflicts detected, resolving in favour of upstream"
               while read -r f; do
                 [ -z "$f" ] && continue
-                if git cat-file -e "upstream/master:$f" 2>/dev/null; then
+                if git cat-file -e "upstream/${UPSTREAM_REF}:$f" 2>/dev/null; then
                   git checkout --theirs -- "$f"
                   git add -- "$f"
                 else
@@ -82,7 +90,7 @@ jobs:
           fi
           echo "--- build source ---"
           git log -1 --format='HEAD %h %ci %s'
-          git log -1 --format='UPSTREAM %h %ci %s' upstream/master
+          git log -1 --format="UPSTREAM %h %ci %s" "upstream/${UPSTREAM_REF}"
           ls .github/workflows/
 
       - name: Resolve version
