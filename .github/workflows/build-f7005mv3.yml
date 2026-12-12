@@ -198,6 +198,7 @@ jobs:
           CONFIG_PACKAGE_mount-utils=y
           CONFIG_PACKAGE_kmod-sched-cake=y
           CONFIG_PACKAGE_kmod-tcp-bbr=y
+          CONFIG_PACKAGE_kmod-veth=y
 
           # ---- OpenClash + WireGuard + DDNS(go) ----
           CONFIG_PACKAGE_luci-app-openclash=y
@@ -243,7 +244,7 @@ jobs:
           miss=0
           for p in luci-app-openclash luci-proto-wireguard wireguard-tools ddns-go luci-app-ddns-go \
                    adguardhome luci-app-adguardhome luci-app-upnp luci-app-sqm \
-                   kmod-nft-tproxy kmod-sched-cake kmod-tcp-bbr; do
+                   kmod-nft-tproxy kmod-sched-cake kmod-tcp-bbr kmod-veth; do
             if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
               echo "OK   $p"
             else
