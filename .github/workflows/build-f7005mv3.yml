@@ -290,7 +290,7 @@ jobs:
             exit "$rc"
           fi
           echo "===== ccache 统计 ====="
-          ccache -s || true
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
 
       - name: Upload build logs
         if: always()
