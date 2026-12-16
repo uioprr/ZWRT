@@ -5,13 +5,18 @@ run-name: Build F7005MV3 ${{ inputs.tag == '' && 'auto' || inputs.tag }}
 on:
   workflow_dispatch:
     inputs:
+      config_file:
+        description: '配置文件路径（仓库内）'
+        required: false
+        default: 'configs/f7005mv3.config'
+        type: string
       tag:
-        description: '版本号 / Release tag（留空则用构建日期 YYYYMMDD）'
+        description: '版本号 / Release tag（留空则用构建日期 YYYYMMDD；同一天重编请显式传后缀）'
         required: false
         default: ''
         type: string
       plugins:
-        description: '额外插件（空格分隔的包名，如 luci-app-ttyd；留空只用默认插件集）'
+        description: '额外插件（空格分隔的包名，如 luci-app-ttyd；留空只用配置文件插件集）'
         required: false
         default: ''
         type: string
@@ -25,6 +30,16 @@ on:
         required: false
         default: 'next'
         type: string
+      enable_ccache:
+        description: '启用 ccache + dl 缓存加速（首次建缓存，后续编译大幅提速）'
+        required: false
+        default: true
+        type: boolean
+      all_kmods:
+        description: '同时编译全部 kmod 并打包（自建 kmod 软件源用）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -37,6 +52,11 @@ env:
   TARGET: zte
   SUBTARGET: zx279133
   DEVICE: zte_f7005mv3
+  # 按编译器内容哈希校验（避免 CI 每次重建工具链时间戳变化导致 ccache 失效）
+  CCACHE_COMPILERCHECK: content
+  CCACHE_SLOPPINESS: file_macro,locale,time_macros
+  # 限制 ccache 容量，避免超出 GitHub 仓库 10 GB 缓存总额
+  CCACHE_MAXSIZE: 4G
 
 jobs:
   build:
@@ -60,7 +80,7 @@ jobs:
           git remote add upstream https://github.com/fxfall/ZWRT.git 2>/dev/null || \
             git remote set-url upstream https://github.com/fxfall/ZWRT.git
           UPSTREAM_REF="${{ inputs.upstream_ref }}"
-          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=master; fi
+          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=next; fi
           echo "syncing upstream branch: $UPSTREAM_REF"
           git fetch --no-tags upstream "$UPSTREAM_REF"
           if git merge-base --is-ancestor "upstream/${UPSTREAM_REF}" HEAD; then
@@ -135,11 +155,11 @@ jobs:
         with:
           path: |
             dl
-            ~/.ccache
-          key: zwrt-dl-${{ env.TARGET }}-${{ hashFiles('feeds.conf.default') }}-${{ github.sha }}
+            .ccache
+          key: zwrt-f7005mv3-${{ hashFiles('configs/**', 'feeds.conf.default') }}-${{ github.run_id }}
           restore-keys: |
-            zwrt-dl-${{ env.TARGET }}-${{ hashFiles('feeds.conf.default') }}-
-            zwrt-dl-${{ env.TARGET }}-
+            zwrt-f7005mv3-${{ hashFiles('configs/**', 'feeds.conf.default') }}-
+            zwrt-f7005mv3-
 
       - name: Update and install feeds
         run: |
@@ -178,58 +198,37 @@ jobs:
           PY
           grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
 
-      - name: Configure F7005MV3
+      - name: Apply config
         env:
+          CONFIG_FILE: ${{ inputs.config_file }}
+          ENABLE_CCACHE: ${{ inputs.enable_ccache }}
+          ALL_KMODS: ${{ inputs.all_kmods }}
           EXTRA_PLUGINS: ${{ inputs.plugins }}
         run: |
-          cat > .config <<'EOF'
-          CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_zx279133=y
-          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
-
-          # ---- 基础转发 / 代理内核模块（与 PonWrt 保持一致）----
-          CONFIG_PACKAGE_kmod-nf-conntrack-bridge=y
-          CONFIG_PACKAGE_kmod-nf-flow=y
-          CONFIG_PACKAGE_kmod-nft-bridge=y
-          CONFIG_PACKAGE_kmod-nft-offload=y
-          CONFIG_PACKAGE_kmod-nft-tproxy=y
-          CONFIG_PACKAGE_kmod-tun=y
-          CONFIG_PACKAGE_kmod-wireguard=y
-          CONFIG_PACKAGE_mount-utils=y
-          CONFIG_PACKAGE_kmod-sched-cake=y
-          CONFIG_PACKAGE_kmod-tcp-bbr=y
-          CONFIG_PACKAGE_kmod-veth=y
-
-          # ---- OpenClash + WireGuard + DDNS(go) ----
-          CONFIG_PACKAGE_luci-app-openclash=y
-          CONFIG_PACKAGE_luci-proto-wireguard=y
-          CONFIG_PACKAGE_wireguard-tools=y
-          CONFIG_PACKAGE_ddns-go=y
-          CONFIG_PACKAGE_luci-app-ddns-go=y
-
-          # ---- AdGuard Home / UPnP / SQM ----
-          CONFIG_PACKAGE_adguardhome=y
-          CONFIG_PACKAGE_luci-app-adguardhome=y
-          CONFIG_PACKAGE_luci-app-upnp=y
-          CONFIG_PACKAGE_luci-app-sqm=y
-
-          # ---- 关闭 ruby YJIT：否则 ruby 会拉入 rust/host（rust 1.96 在 ubuntu-24.04 上 host 编译失败）----
-          # CONFIG_RUBY_ENABLE_YJIT is not set
-
-          # ---- 中文界面 ----
-          CONFIG_LUCI_LANG_zh_Hans=y
-          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
-          CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
-          EOF
-
-          if [ -n "$EXTRA_PLUGINS" ]; then
+          set -uo pipefail
+          CFG="${CONFIG_FILE:-configs/f7005mv3.config}"
+          if [ ! -f "$CFG" ]; then
+            echo "::error::配置文件不存在: $CFG"
+            exit 1
+          fi
+          echo "config file: $CFG"
+          cp "$CFG" .config
+          if [ "${ENABLE_CCACHE:-true}" != "true" ]; then
+            sed -i -E '/^CONFIG_(DEVEL|CCACHE)=y$/d' .config
+          fi
+          if [ "${ALL_KMODS:-false}" = "true" ]; then
+            echo 'CONFIG_ALL_KMODS=y' >> .config
+          fi
+          if [ -n "${EXTRA_PLUGINS:-}" ]; then
             for p in $EXTRA_PLUGINS; do
-              echo "CONFIG_PACKAGE_$p=y" >> .config
+              echo "CONFIG_PACKAGE_${p}=y" >> .config
             done
           fi
 
-          make defconfig
+          if ! make defconfig; then
+            echo "::error::make defconfig 失败"
+            exit 1
+          fi
 
           # 强制关闭 ruby YJIT（避免 rust/host 被拉入）
           if grep -q '^CONFIG_RUBY_ENABLE_YJIT=y' .config; then
@@ -240,29 +239,35 @@ jobs:
           echo "rust host 依赖来源:"
           grep -rl --include=Makefile 'rust/host' package/feeds feeds 2>/dev/null | head -10 || true
 
-          echo "===== 关键配置校验 ====="
+          echo "===== 配置硬校验（配置文件 + 额外插件的每个 CONFIG_PACKAGE_*=y）====="
           miss=0
-          for p in luci-app-openclash luci-proto-wireguard wireguard-tools ddns-go luci-app-ddns-go \
-                   adguardhome luci-app-adguardhome luci-app-upnp luci-app-sqm \
-                   kmod-nft-tproxy kmod-sched-cake kmod-tcp-bbr kmod-veth; do
-            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
-              echo "OK   $p"
+          req="$( { grep -oE '^CONFIG_PACKAGE_[A-Za-z0-9_.+-]+=y' "$CFG" || true; \
+                    for p in ${EXTRA_PLUGINS:-}; do echo "CONFIG_PACKAGE_${p}=y"; done; } \
+                   | cut -d= -f1 | sort -u )"
+          for sym in $req; do
+            if grep -q "^${sym}=y" .config; then
+              echo "OK   ${sym#CONFIG_PACKAGE_}"
             else
-              echo "::error::配置未生效: $p"
+              echo "::error::配置未生效: ${sym#CONFIG_PACKAGE_}"
               miss=1
             fi
           done
-          if ! grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y" .config; then
+          if [ "${ALL_KMODS:-false}" = "true" ] && ! grep -q '^CONFIG_ALL_KMODS=y' .config; then
+            echo "::error::ALL_KMODS 未生效"
+            miss=1
+          fi
+          if ! grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y' .config; then
             echo "::error::目标设备 zte_f7005mv3 未选中"
             miss=1
           fi
           echo "===== 固件配置 ====="
-          grep -E '^(CONFIG_TARGET_zte|CONFIG_VERSION_NUMBER|CONFIG_LUCI_LANG)' .config || true
+          grep -E '^(CONFIG_TARGET_zte|CONFIG_VERSION_NUMBER|CONFIG_LUCI_LANG|CONFIG_CCACHE)' .config || true
           exit $miss
 
       - name: Download sources
         run: |
           make download -j"$(nproc)" || make download -j8
+          find dl -size -1024c -exec rm -f {} \;
 
       - name: Build firmware
         shell: bash
@@ -284,6 +289,8 @@ jobs:
             done
             exit "$rc"
           fi
+          echo "===== ccache 统计 ====="
+          ccache -s || true
 
       - name: Upload build logs
         if: always()
@@ -298,6 +305,8 @@ jobs:
 
       - name: Collect images
         id: pack
+        env:
+          ALL_KMODS: ${{ inputs.all_kmods }}
         shell: bash
         run: |
           set -euo pipefail
@@ -306,6 +315,9 @@ jobs:
           mkdir -p release
           cp -v "$SRC"/*"${DEVICE}"*squashfs-sysupgrade.bin release/
           cp -v "$SRC"/*"${DEVICE}"*.manifest release/ 2>/dev/null || true
+          if [ "${ALL_KMODS:-false}" = "true" ] && [ -d "$SRC/packages" ]; then
+            tar -C "$SRC" -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
+          fi
           ( cd release && sha256sum *.bin > sha256sums && cat sha256sums )
           IMG="$(ls release/*squashfs-sysupgrade.bin | head -n 1)"
           echo "image=$IMG" >> "$GITHUB_OUTPUT"
@@ -349,14 +361,14 @@ jobs:
             mv release/* .
             rmdir release
           fi
+          rm -f build.log
           ls -lh
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" ./*.bin ./sha256sums \
-              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --clobber
           else
             args=(
               "$RELEASE_TAG"
-              ./*.bin ./sha256sums
+              ./*
               --repo "$GITHUB_REPOSITORY"
               --target "$GITHUB_SHA"
               --title "ZWRT F7005MV3 $RELEASE_TAG"
