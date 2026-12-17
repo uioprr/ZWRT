@@ -267,7 +267,9 @@ jobs:
       - name: Download sources
         run: |
           make download -j"$(nproc)" || make download -j8
-          find dl -size -1024c -exec rm -f {} \;
+          # 只清理 dl/ 顶层的 0/小文件（tarball 都在顶层）；不能递归：dl/go-mod-cache 里
+          # 有很多 <1KB 的 Go 源码/模块文件，删了会让 ddns-go 等编译报 undefined: base64Encode 等
+          find dl -maxdepth 1 -type f -size -1024c -exec rm -f {} \;
 
       - name: Build firmware
         shell: bash
