@@ -57,6 +57,8 @@ env:
   CCACHE_SLOPPINESS: file_macro,locale,time_macros
   # 限制 ccache 容量，避免超出 GitHub 仓库 10 GB 缓存总额
   CCACHE_MAXSIZE: 4G
+  # ccache 4 默认用 ~/.cache/ccache，而 OpenWrt 的规则把缓存写在 $(TOPDIR)/.ccache
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
   build:
@@ -160,6 +162,11 @@ jobs:
           restore-keys: |
             zwrt-f7005mv3-${{ hashFiles('configs/**', 'feeds.conf.default') }}-
             zwrt-f7005mv3-
+
+      - name: ccache stats (restored)
+        run: |
+          echo "===== ccache 统计（缓存恢复后）====="
+          ccache -s || true
 
       - name: Update and install feeds
         run: |
@@ -293,6 +300,12 @@ jobs:
           fi
           echo "===== ccache 统计 ====="
           CCACHE_DIR="$PWD/.ccache" ccache -s || true
+
+      - name: ccache stats (build finished)
+        if: always()
+        run: |
+          echo "===== ccache 统计（构建结束）====="
+          ccache -s || true
 
       - name: Upload build logs
         if: always()
