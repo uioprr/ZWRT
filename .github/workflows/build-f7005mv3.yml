@@ -1,12 +1,12 @@
-name: Build ZWRT F7005MV3
+name: Build ZWRT Firmware (ZTE ZX279133)
 
-run-name: Build F7005MV3 ${{ inputs.tag == '' && 'auto' || inputs.tag }}
+run-name: Build ZWRT ${{ inputs.config_file || 'configs/f7005mv3.config' }} ${{ inputs.tag == '' && 'auto' || inputs.tag }}
 
 on:
   workflow_dispatch:
     inputs:
       config_file:
-        description: '配置文件路径（仓库内）'
+        description: '配置文件路径（仓库内，configs/<device>.config；如 configs/star_sg350h.config、configs/f7005mv3.config）'
         required: false
         default: 'configs/f7005mv3.config'
         type: string
@@ -45,13 +45,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-f7005mv3-${{ github.ref }}
+  group: build-zwrt-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   TARGET: zte
   SUBTARGET: zx279133
-  DEVICE: zte_f7005mv3
   # 按编译器内容哈希校验（避免 CI 每次重建工具链时间戳变化导致 ccache 失效）
   CCACHE_COMPILERCHECK: content
   CCACHE_SLOPPINESS: file_macro,locale,time_macros
@@ -62,11 +61,12 @@ env:
 
 jobs:
   build:
-    name: Build F7005MV3
+    name: Build firmware
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      device: ${{ steps.cfg.outputs.device }}
 
     steps:
       - name: Checkout
@@ -75,6 +75,7 @@ jobs:
           fetch-depth: 0
 
       - name: Sync with upstream
+        id: sync
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -114,6 +115,11 @@ jobs:
           git log -1 --format='HEAD %h %ci %s'
           git log -1 --format="UPSTREAM %h %ci %s" "upstream/${UPSTREAM_REF}"
           ls .github/workflows/
+          {
+            echo "head=$(git rev-parse --short HEAD)"
+            echo "upstream=$(git log -1 --format='%h' "upstream/${UPSTREAM_REF}")"
+            echo "upstream_ref=${UPSTREAM_REF}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Resolve version
         id: ver
@@ -211,6 +217,7 @@ jobs:
           grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
 
       - name: Apply config
+        id: cfg
         env:
           CONFIG_FILE: ${{ inputs.config_file }}
           ENABLE_CCACHE: ${{ inputs.enable_ccache }}
@@ -268,10 +275,27 @@ jobs:
             echo "::error::ALL_KMODS 未生效"
             miss=1
           fi
-          if ! grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y' .config; then
-            echo "::error::目标设备 zte_f7005mv3 未选中"
+
+          # 设备由配置文件的 CONFIG_TARGET_zte_zx279133_DEVICE_<id>=y 决定（必须且只能一个）
+          DEVICES="$( { grep -oE '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_]+=y' "$CFG" || true; } \
+                     | sed -E 's/^CONFIG_TARGET_zte_zx279133_DEVICE_//; s/=y$//' | sort -u | tr '\n' ' ' )"
+          DEVICES="$(echo $DEVICES)"
+          ndev=0; for d in $DEVICES; do ndev=$((ndev+1)); done
+          if [ "$ndev" -ne 1 ]; then
+            echo "::error::配置文件必须且只能选中一个 zte/zx279133 设备（当前: ${DEVICES:-无}）"
             miss=1
           fi
+          for d in $DEVICES; do
+            if grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${d}=y" .config; then
+              echo "OK   device ${d}"
+            else
+              echo "::error::目标设备 ${d} 未选中"
+              miss=1
+            fi
+          done
+          echo "device=${DEVICES}" >> "$GITHUB_OUTPUT"
+          echo "DEVICE=${DEVICES}" >> "$GITHUB_ENV"
+
           echo "===== 固件配置 ====="
           grep -E '^(CONFIG_TARGET_zte|CONFIG_VERSION_NUMBER|CONFIG_LUCI_LANG|CONFIG_CCACHE)' .config || true
           exit $miss
@@ -316,7 +340,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-f7005mv3-logs-${{ steps.ver.outputs.version }}
+          name: zwrt-${{ steps.cfg.outputs.device || 'zte' }}-logs-${{ steps.ver.outputs.version }}
           path: |
             build.log
             logs
@@ -327,17 +351,28 @@ jobs:
         id: pack
         env:
           ALL_KMODS: ${{ inputs.all_kmods }}
+          DEVICE: ${{ steps.cfg.outputs.device }}
         shell: bash
         run: |
           set -euo pipefail
+          device="${DEVICE:-${{ steps.cfg.outputs.device }}}"
+          [ -n "$device" ] || { echo "::error::未解析到设备名"; exit 1; }
           SRC="bin/targets/${TARGET}/${SUBTARGET}"
           ls -lh "$SRC"
           mkdir -p release
-          cp -v "$SRC"/*"${DEVICE}"*squashfs-sysupgrade.bin release/
-          cp -v "$SRC"/*"${DEVICE}"*.manifest release/ 2>/dev/null || true
+          cp -v "$SRC"/*"${device}"*squashfs-sysupgrade.bin release/
+          cp -v "$SRC"/*"${device}"*.manifest release/ 2>/dev/null || true
           if [ "${ALL_KMODS:-false}" = "true" ] && [ -d "$SRC/packages" ]; then
             tar -C "$SRC" -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
           fi
+          {
+            echo "version=${{ steps.ver.outputs.version }}"
+            echo "config_file=${{ inputs.config_file || 'configs/f7005mv3.config' }}"
+            echo "device=${device}"
+            echo "fork_head=${{ steps.sync.outputs.head }}"
+            echo "upstream=fxfall/ZWRT@${{ steps.sync.outputs.upstream_ref }}/${{ steps.sync.outputs.upstream }}"
+            echo "built_at=$(date -u +%FT%TZ)"
+          } > release/build-info.txt
           ( cd release && sha256sum *.bin > sha256sums && cat sha256sums )
           IMG="$(ls release/*squashfs-sysupgrade.bin | head -n 1)"
           echo "image=$IMG" >> "$GITHUB_OUTPUT"
@@ -346,7 +381,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-f7005mv3-${{ steps.ver.outputs.version }}
+          name: zwrt-${{ steps.cfg.outputs.device }}-${{ steps.ver.outputs.version }}
           path: |
             release/*
             build.log
@@ -364,13 +399,14 @@ jobs:
       - name: Download firmware
         uses: actions/download-artifact@v4
         with:
-          name: zwrt-f7005mv3-${{ needs.build.outputs.version }}
+          name: zwrt-${{ needs.build.outputs.device }}-${{ needs.build.outputs.version }}
           path: release
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.build.outputs.version }}
+          RELEASE_DEVICE: ${{ needs.build.outputs.device }}
           PRERELEASE: ${{ inputs.prerelease }}
         shell: bash
         run: |
@@ -391,7 +427,7 @@ jobs:
               ./*
               --repo "$GITHUB_REPOSITORY"
               --target "$GITHUB_SHA"
-              --title "ZWRT F7005MV3 $RELEASE_TAG"
+              --title "ZWRT ${RELEASE_DEVICE} $RELEASE_TAG"
               --generate-notes
             )
             if [ "$PRERELEASE" = "true" ]; then
