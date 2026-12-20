@@ -1,14 +1,14 @@
 name: Build ZWRT Firmware (ZTE ZX279133)
 
-run-name: Build ZWRT ${{ inputs.config_file || 'configs/f7005mv3.config' }} ${{ inputs.tag == '' && 'auto' || inputs.tag }}
+run-name: Build ZWRT ${{ inputs.tag == '' && 'auto' || inputs.tag }}
 
 on:
   workflow_dispatch:
     inputs:
-      config_file:
-        description: '配置文件路径（仓库内，configs/<device>.config；如 configs/star_sg350h.config、configs/f7005mv3.config）'
+      config_files:
+        description: '配置文件（空格分隔，可多个机型一起编；如 configs/f7005mv3.config configs/star_sg350h.config）'
         required: false
-        default: 'configs/f7005mv3.config'
+        default: 'configs/f7005mv3.config configs/star_sg350h.config'
         type: string
       tag:
         description: '版本号 / Release tag（留空则用构建日期 YYYYMMDD；同一天重编请显式传后缀）'
@@ -16,7 +16,7 @@ on:
         default: ''
         type: string
       plugins:
-        description: '额外插件（空格分隔的包名，如 luci-app-ttyd；留空只用配置文件插件集）'
+        description: '额外插件（空格分隔的包名，如 luci-app-ttyd；应用到本次所有机型）'
         required: false
         default: ''
         type: string
@@ -60,13 +60,69 @@ env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
+  prepare:
+    name: Prepare matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      version: ${{ steps.ver.outputs.version }}
+
+    steps:
+      - name: Checkout configs
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            configs
+
+      - name: Resolve version
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          V="$INPUT_TAG"
+          if [ -z "$V" ]; then
+            V="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Build version: $V"
+
+      - name: Build build-matrix from config files
+        id: m
+        env:
+          CONFIG_FILES: ${{ inputs.config_files }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re
+          files = (os.environ.get('CONFIG_FILES') or '').split() or ['configs/f7005mv3.config']
+          inc = []
+          for f in files:
+              if not os.path.isfile(f):
+                  print(f'::error::配置文件不存在: {f}')
+                  raise SystemExit(1)
+              txt = open(f).read()
+              devs = sorted(set(re.findall(r'^CONFIG_TARGET_zte_zx279133_DEVICE_([A-Za-z0-9_]+)=y', txt, re.M)))
+              if len(devs) != 1:
+                  print(f'::error::{f} 必须且只能选中一个设备，当前: {devs or "无"}')
+                  raise SystemExit(1)
+              inc.append({'config': f, 'device': devs[0]})
+          matrix = {'include': inc}
+          print('devices:', [x['device'] for x in inc])
+          print('matrix=' + json.dumps(matrix))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as o:
+              o.write('matrix=' + json.dumps(matrix) + '\n')
+          PY
+
   build:
-    name: Build firmware
+    name: Build ${{ matrix.device }}
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 350
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-      device: ${{ steps.cfg.outputs.device }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      DEVICE: ${{ matrix.device }}
+      BUILD_VERSION: ${{ needs.prepare.outputs.version }}
 
     steps:
       - name: Checkout
@@ -120,18 +176,7 @@ jobs:
             echo "upstream=$(git log -1 --format='%h' "upstream/${UPSTREAM_REF}")"
             echo "upstream_ref=${UPSTREAM_REF}"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Resolve version
-        id: ver
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          V="$INPUT_TAG"
-          if [ -z "$V" ]; then
-            V="$(TZ=Asia/Shanghai date +%Y%m%d)"
-          fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "Build version: $V"
+          echo "Build version: $BUILD_VERSION"
 
       - name: Free disk space
         run: |
@@ -164,8 +209,10 @@ jobs:
           path: |
             dl
             .ccache
-          key: zwrt-f7005mv3-${{ hashFiles('configs/**', 'feeds.conf.default') }}-${{ github.run_id }}
+          key: zwrt-${{ matrix.device }}-${{ hashFiles('configs/**', 'feeds.conf.default') }}-${{ github.run_id }}
           restore-keys: |
+            zwrt-${{ matrix.device }}-${{ hashFiles('configs/**', 'feeds.conf.default') }}-
+            zwrt-${{ matrix.device }}-
             zwrt-f7005mv3-${{ hashFiles('configs/**', 'feeds.conf.default') }}-
             zwrt-f7005mv3-
 
@@ -189,8 +236,6 @@ jobs:
           grep -n 'sync registered IP' feeds/packages/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
 
       - name: Set firmware version
-        env:
-          BUILD_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
             "$BUILD_VERSION" "$BUILD_VERSION" >> include/version.mk
@@ -217,20 +262,20 @@ jobs:
           grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
 
       - name: Apply config
-        id: cfg
         env:
-          CONFIG_FILE: ${{ inputs.config_file }}
+          CONFIG_FILE: ${{ matrix.config }}
           ENABLE_CCACHE: ${{ inputs.enable_ccache }}
           ALL_KMODS: ${{ inputs.all_kmods }}
           EXTRA_PLUGINS: ${{ inputs.plugins }}
         run: |
           set -uo pipefail
-          CFG="${CONFIG_FILE:-configs/f7005mv3.config}"
+          CFG="${CONFIG_FILE}"
           if [ ! -f "$CFG" ]; then
             echo "::error::配置文件不存在: $CFG"
             exit 1
           fi
           echo "config file: $CFG"
+          echo "device (matrix): $DEVICE"
           cp "$CFG" .config
           if [ "${ENABLE_CCACHE:-true}" != "true" ]; then
             sed -i -E '/^CONFIG_(DEVEL|CCACHE)=y$/d' .config
@@ -275,27 +320,12 @@ jobs:
             echo "::error::ALL_KMODS 未生效"
             miss=1
           fi
-
-          # 设备由配置文件的 CONFIG_TARGET_zte_zx279133_DEVICE_<id>=y 决定（必须且只能一个）
-          DEVICES="$( { grep -oE '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_]+=y' "$CFG" || true; } \
-                     | sed -E 's/^CONFIG_TARGET_zte_zx279133_DEVICE_//; s/=y$//' | sort -u | tr '\n' ' ' )"
-          DEVICES="$(echo $DEVICES)"
-          ndev=0; for d in $DEVICES; do ndev=$((ndev+1)); done
-          if [ "$ndev" -ne 1 ]; then
-            echo "::error::配置文件必须且只能选中一个 zte/zx279133 设备（当前: ${DEVICES:-无}）"
+          if grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config; then
+            echo "OK   device ${DEVICE}"
+          else
+            echo "::error::目标设备 ${DEVICE} 未选中"
             miss=1
           fi
-          for d in $DEVICES; do
-            if grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${d}=y" .config; then
-              echo "OK   device ${d}"
-            else
-              echo "::error::目标设备 ${d} 未选中"
-              miss=1
-            fi
-          done
-          echo "device=${DEVICES}" >> "$GITHUB_OUTPUT"
-          echo "DEVICE=${DEVICES}" >> "$GITHUB_ENV"
-
           echo "===== 固件配置 ====="
           grep -E '^(CONFIG_TARGET_zte|CONFIG_VERSION_NUMBER|CONFIG_LUCI_LANG|CONFIG_CCACHE)' .config || true
           exit $miss
@@ -340,7 +370,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-${{ steps.cfg.outputs.device || 'zte' }}-logs-${{ steps.ver.outputs.version }}
+          name: zwrt-${{ matrix.device }}-buildlogs
           path: |
             build.log
             logs
@@ -351,29 +381,35 @@ jobs:
         id: pack
         env:
           ALL_KMODS: ${{ inputs.all_kmods }}
-          DEVICE: ${{ steps.cfg.outputs.device }}
         shell: bash
         run: |
           set -euo pipefail
-          device="${DEVICE:-${{ steps.cfg.outputs.device }}}"
+          device="${DEVICE}"
           [ -n "$device" ] || { echo "::error::未解析到设备名"; exit 1; }
           SRC="bin/targets/${TARGET}/${SUBTARGET}"
           ls -lh "$SRC"
           mkdir -p release
           cp -v "$SRC"/*"${device}"*squashfs-sysupgrade.bin release/
+          if ls "$SRC"/*"${device}"*initramfs.itb >/dev/null 2>&1; then
+            cp -v "$SRC"/*"${device}"*initramfs.itb release/
+          else
+            echo "::warning::未找到 ${device} 的 initramfs.itb（该机型可能不生成）"
+          fi
           cp -v "$SRC"/*"${device}"*.manifest release/ 2>/dev/null || true
           if [ "${ALL_KMODS:-false}" = "true" ] && [ -d "$SRC/packages" ]; then
             tar -C "$SRC" -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
           fi
           {
-            echo "version=${{ steps.ver.outputs.version }}"
-            echo "config_file=${{ inputs.config_file || 'configs/f7005mv3.config' }}"
+            echo "version=${BUILD_VERSION}"
+            echo "config_file=${{ matrix.config }}"
             echo "device=${device}"
             echo "fork_head=${{ steps.sync.outputs.head }}"
             echo "upstream=fxfall/ZWRT@${{ steps.sync.outputs.upstream_ref }}/${{ steps.sync.outputs.upstream }}"
             echo "built_at=$(date -u +%FT%TZ)"
-          } > release/build-info.txt
-          ( cd release && sha256sum *.bin > sha256sums && cat sha256sums )
+          } > "release/build-info-${device}.txt"
+          files=()
+          for f in release/*.bin release/*.itb; do [ -f "$f" ] && files+=("$(basename "$f")"); done
+          ( cd release && sha256sum "${files[@]}" > sha256sums && cat sha256sums )
           IMG="$(ls release/*squashfs-sysupgrade.bin | head -n 1)"
           echo "image=$IMG" >> "$GITHUB_OUTPUT"
           echo "image=$(basename "$IMG")" >> "$GITHUB_OUTPUT"
@@ -381,7 +417,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zwrt-${{ steps.cfg.outputs.device }}-${{ steps.ver.outputs.version }}
+          name: zwrt-${{ matrix.device }}-${{ needs.prepare.outputs.version }}
           path: |
             release/*
             build.log
@@ -390,23 +426,23 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - name: Download firmware
+      - name: Download firmware artifacts
         uses: actions/download-artifact@v4
         with:
-          name: zwrt-${{ needs.build.outputs.device }}-${{ needs.build.outputs.version }}
+          pattern: zwrt-*-${{ needs.prepare.outputs.version }}
           path: release
+          merge-multiple: true
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.build.outputs.version }}
-          RELEASE_DEVICE: ${{ needs.build.outputs.device }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
         shell: bash
         run: |
@@ -417,7 +453,11 @@ jobs:
             mv release/* .
             rmdir release
           fi
-          rm -f build.log
+          rm -f build.log sha256sums
+          files=()
+          for f in *.bin *.itb; do [ -f "$f" ] && files+=("$f"); done
+          sha256sum "${files[@]}" > sha256sums
+          cat sha256sums
           ls -lh
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --clobber
@@ -427,7 +467,7 @@ jobs:
               ./*
               --repo "$GITHUB_REPOSITORY"
               --target "$GITHUB_SHA"
-              --title "ZWRT ${RELEASE_DEVICE} $RELEASE_TAG"
+              --title "ZWRT ZX279133 $RELEASE_TAG"
               --generate-notes
             )
             if [ "$PRERELEASE" = "true" ]; then
