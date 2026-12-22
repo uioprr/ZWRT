@@ -223,9 +223,6 @@ jobs:
 
       - name: Update and install feeds
         run: |
-          if ! grep -q '^src-git openclash ' feeds.conf.default; then
-            echo 'src-git openclash https://github.com/vernesong/OpenClash.git;master' >> feeds.conf.default
-          fi
           cat feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
@@ -260,22 +257,6 @@ jobs:
           open(p, "w").write(s)
           PY
           grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
-
-      - name: Patch base-files (drop openclash feed URL from image distfeeds.list)
-        run: |
-          python3 - <<'PY'
-          p = "package/base-files/Makefile"
-          s = open(p).read()
-          anchor = "\t$(call FeedSourcesAppendAPK,$(1)/etc/apk/repositories.d/distfeeds.list)\n"
-          add = anchor + "\tsed -i '/\\/openclash\\/packages.adb/d' $(1)/etc/apk/repositories.d/distfeeds.list\n"
-          assert anchor in s, "base-files Makefile anchor not found"
-          if add in s:
-              print("already patched")
-          else:
-              open(p, "w").write(s.replace(anchor, add, 1))
-              print("patched")
-          PY
-          grep -n 'openclash' package/base-files/Makefile
 
       - name: Patch zte kernel config (enable INET/NETLINK diag for sing-box)
         run: |
