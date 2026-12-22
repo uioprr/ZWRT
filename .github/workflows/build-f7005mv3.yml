@@ -261,6 +261,22 @@ jobs:
           PY
           grep -n "fficonfig" feeds/packages/libs/libffi/Makefile
 
+      - name: Patch base-files (drop openclash feed URL from image distfeeds.list)
+        run: |
+          python3 - <<'PY'
+          p = "package/base-files/Makefile"
+          s = open(p).read()
+          anchor = "\t$(call FeedSourcesAppendAPK,$(1)/etc/apk/repositories.d/distfeeds.list)\n"
+          add = anchor + "\tsed -i '/\\/openclash\\/packages.adb/d' $(1)/etc/apk/repositories.d/distfeeds.list\n"
+          assert anchor in s, "base-files Makefile anchor not found"
+          if add in s:
+              print("already patched")
+          else:
+              open(p, "w").write(s.replace(anchor, add, 1))
+              print("patched")
+          PY
+          grep -n 'openclash/packages.adb' package/base-files/Makefile
+
       - name: Apply config
         env:
           CONFIG_FILE: ${{ matrix.config }}
