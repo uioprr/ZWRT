@@ -275,7 +275,7 @@ jobs:
               open(p, "w").write(s.replace(anchor, add, 1))
               print("patched")
           PY
-          grep -n 'openclash/packages.adb' package/base-files/Makefile
+          grep -n 'openclash' package/base-files/Makefile
 
       - name: Apply config
         env:
