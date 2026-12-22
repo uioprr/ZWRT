@@ -277,6 +277,29 @@ jobs:
           PY
           grep -n 'openclash' package/base-files/Makefile
 
+      - name: Patch zte kernel config (enable INET/NETLINK diag for sing-box)
+        run: |
+          python3 - <<'PY'
+          p = "target/linux/zte/zx279133/config-7.3"
+          want = ["CONFIG_INET_DIAG=m", "CONFIG_INET_TCP_DIAG=m", "CONFIG_INET_UDP_DIAG=m",
+                  "CONFIG_INET_RAW_DIAG=m", "CONFIG_NETLINK_DIAG=m"]
+          lines = open(p).read().splitlines()
+          todo = {w.split('=')[0]: w for w in want}
+          out = []
+          for l in lines:
+              k = l.split('=')[0].strip()
+              if k.startswith('# '):
+                  k = k[2:].replace(' is not set', '').strip()
+              if k in todo:
+                  out.append(todo.pop(k))
+              else:
+                  out.append(l)
+          out += list(todo.values())
+          open(p, 'w').write('\n'.join(out) + '\n')
+          print('patched', p)
+          PY
+          grep -nE '^CONFIG_(INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|INET_RAW_DIAG|NETLINK_DIAG)=m' target/linux/zte/zx279133/config-7.3
+
       - name: Apply config
         env:
           CONFIG_FILE: ${{ matrix.config }}
