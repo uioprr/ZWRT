@@ -232,6 +232,11 @@ jobs:
           git -C feeds/packages apply "$GITHUB_WORKSPACE/patches/ddns-scripts/0001-dynamic_dns_updater-sync-ipfile.patch"
           grep -n 'sync registered IP' feeds/packages/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
 
+      - name: Patch fwupdate (device-aware release image + default repo)
+        run: |
+          git apply "$GITHUB_WORKSPACE/patches/fwupdate/0001-fwupdate-device-image-and-default-repo.patch"
+          grep -n 'device_token\|uioprr/ZWRT' package/utils/fwupdate/files/fwupdate.uc package/utils/fwupdate/files/fwupdate.config
+
       - name: Set firmware version
         run: |
           printf '\n# CI: 固件版本号取自 release tag / 构建日期\nVERSION_NUMBER:=%s\nVERSION_CODE:=%s\n' \
@@ -410,6 +415,15 @@ jobs:
           ls -lh "$SRC"
           mkdir -p release
           cp -v "$SRC"/*"${device}"*squashfs-sysupgrade.bin release/
+          # 记录镜像里的 DISTRIB_REVISION（= scripts/getver.sh），release job 用它给
+          # fwupdate 生成 zwrt-<device>-<revision>.bin 副本
+          REV="$(bash scripts/getver.sh)"
+          echo "revision=${REV}"
+          if ! printf '%s\n' "$REV" | grep -qE '^r[0-9]+(\+[0-9]+)?-[0-9a-f]+$'; then
+            echo "::error::getver.sh 输出的版本号不是 fwupdate 可识别的格式: $REV"
+            exit 1
+          fi
+          echo "revision=$REV" >> "$GITHUB_OUTPUT"
           if ls "$SRC"/*"${device}"*initramfs.itb >/dev/null 2>&1; then
             cp -v "$SRC"/*"${device}"*initramfs.itb release/
           else
@@ -425,6 +439,7 @@ jobs:
             echo "device=${device}"
             echo "fork_head=${{ steps.sync.outputs.head }}"
             echo "upstream=fxfall/ZWRT@${{ steps.sync.outputs.upstream_ref }}/${{ steps.sync.outputs.upstream }}"
+            echo "revision=${REV}"
             echo "built_at=$(date -u +%FT%TZ)"
           } > "release/build-info-${device}.txt"
           files=()
@@ -474,6 +489,21 @@ jobs:
             rmdir release
           fi
           rm -f build.log sha256sums
+          # fwupdate 只认文件名以 -r<提交数>[+n]-<hash>.bin 结尾、且属于本机的镜像
+          # （fwupdate.uc 按 /tmp/sysinfo/board_name 归一化成 <device> 精确匹配）
+          for info in build-info-*.txt; do
+            [ -f "$info" ] || continue
+            dev="$(awk -F= '$1=="device"{print $2; exit}' "$info")"
+            rev="$(awk -F= '$1=="revision"{print $2; exit}' "$info")"
+            if [ -z "$dev" ] || [ -z "$rev" ]; then
+              echo "::error::$info 缺少 device 或 revision"; exit 1
+            fi
+            src="$(ls zwrt-*-"${dev}"-squashfs-sysupgrade.bin 2>/dev/null | head -n1 || true)"
+            if [ -z "$src" ]; then
+              echo "::error::未找到 ${dev} 的 sysupgrade 镜像"; exit 1
+            fi
+            cp -v "$src" "zwrt-${dev}-${rev}.bin"
+          done
           files=()
           for f in *.bin *.itb; do [ -f "$f" ] && files+=("$f"); done
           sha256sum "${files[@]}" > sha256sums

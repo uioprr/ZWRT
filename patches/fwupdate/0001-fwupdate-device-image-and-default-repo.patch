@@ -1,0 +1,44 @@
+diff -ruN a/package/utils/fwupdate/files/fwupdate.config b/package/utils/fwupdate/files/fwupdate.config
+--- a/package/utils/fwupdate/files/fwupdate.config	2026-12-23 11:24:53.238037917 +0800
++++ b/package/utils/fwupdate/files/fwupdate.config	2026-12-23 11:24:53.266812458 +0800
+@@ -1,6 +1,6 @@
+ config fwupdate 'main'
+ 	option auto_check '1'
+-	option repo 'cnjn/immortalwrt'
++	option repo 'uioprr/ZWRT'
+ 	# Prefix for the image download, e.g. 'https://ghfast.top/'
+ 	#option mirror ''
+ 	# HTTP proxy for curl, e.g. 'http://192.168.5.2:7890'
+diff -ruN a/package/utils/fwupdate/files/fwupdate.uc b/package/utils/fwupdate/files/fwupdate.uc
+--- a/package/utils/fwupdate/files/fwupdate.uc	2026-12-23 11:24:53.234037841 +0800
++++ b/package/utils/fwupdate/files/fwupdate.uc	2026-12-23 11:25:06.933383896 +0800
+@@ -122,13 +122,29 @@
+ 	return err;
+ }
+ 
++function device_token() {
++	let name = trim(fs.readfile('/tmp/sysinfo/board_name') || '');
++
++	if (!name)
++		return null;
++
++	return replace(name, /[^a-z0-9]+/g, '_');
++}
++
+ function release_image(rel) {
++	let dev = device_token();
++
+ 	for (let a in rel.assets || []) {
+ 		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
+ 
+ 		if (!m)
+ 			continue;
+ 
++		// Release images are named zwrt-<device>-<revision>.bin; ignore
++		// images built for another device of the same release.
++		if (dev && a.name != sprintf('zwrt-%s-%s.bin', dev, m[1]))
++			continue;
++
+ 		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
+ 
+ 		return {
