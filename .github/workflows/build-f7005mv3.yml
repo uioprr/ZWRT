@@ -11,7 +11,7 @@ on:
         default: 'configs/f7005mv3.config configs/star_sg350h.config'
         type: string
       tag:
-        description: '版本号 / Release tag（留空则用构建日期 YYYYMMDD；同一天重编请显式传后缀）'
+        description: '构建标识（仅用于 Actions；Release 自动使用日期和 revision）'
         required: false
         default: ''
         type: string
@@ -23,7 +23,7 @@ on:
       prerelease:
         description: 'Release 标记为预发布'
         required: true
-        default: true
+        default: false
         type: boolean
       upstream_ref:
         description: '上游 fxfall/ZWRT 的同步分支（master / next）'
@@ -64,6 +64,7 @@ jobs:
     name: Prepare matrix
     runs-on: ubuntu-24.04
     outputs:
+      count: ${{ steps.m.outputs.count }}
       matrix: ${{ steps.m.outputs.matrix }}
       version: ${{ steps.ver.outputs.version }}
 
@@ -109,6 +110,7 @@ jobs:
           print('devices:', [x['device'] for x in inc])
           print('matrix=' + json.dumps(matrix))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as o:
+              print('count=' + str(len(inc)), file=o)
               o.write('matrix=' + json.dumps(matrix) + '\n')
           PY
 
@@ -477,51 +479,36 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.version }}
+          EXPECTED: ${{ needs.prepare.outputs.count }}
           PRERELEASE: ${{ inputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
-          cd release
-          if [ -d release ]; then
-            shopt -s dotglob
-            mv release/* .
-            rmdir release
-          fi
-          rm -f build.log sha256sums
-          # fwupdate 只认文件名以 -r<提交数>[+n]-<hash>.bin 结尾、且属于本机的镜像
-          # （fwupdate.uc 按 /tmp/sysinfo/board_name 归一化成 <device> 精确匹配）
-          for info in build-info-*.txt; do
-            [ -f "$info" ] || continue
-            dev="$(awk -F= '$1=="device"{print $2; exit}' "$info")"
-            rev="$(awk -F= '$1=="revision"{print $2; exit}' "$info")"
-            if [ -z "$dev" ] || [ -z "$rev" ]; then
-              echo "::error::$info 缺少 device 或 revision"; exit 1
-            fi
-            src="$(ls zwrt-*-"${dev}"-squashfs-sysupgrade.bin 2>/dev/null | head -n1 || true)"
-            if [ -z "$src" ]; then
-              echo "::error::未找到 ${dev} 的 sysupgrade 镜像"; exit 1
-            fi
-            cp -v "$src" "zwrt-${dev}-${rev}.bin"
-          done
+          cd release/release
           files=()
-          for f in *.bin *.itb; do [ -f "$f" ] && files+=("$f"); done
-          sha256sum "${files[@]}" > sha256sums
-          cat sha256sums
-          ls -lh
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --clobber
+          revision=''
+          shopt -s nullglob
+          for info in build-info-*.txt; do
+            dev="$(awk -F= '$1=="device"{print $2}' "$info")"
+            rev="$(awk -F= '$1=="revision"{print $2}' "$info")"
+            [[ $dev == zte_f7005mv3 || $dev == star_sg350h ]] || exit 1
+            [[ $info == "build-info-${dev}.txt" && $rev =~ ^r[0-9]+(\+[0-9]+)?-[0-9a-f]+$ ]] || exit 1
+            [[ -z $revision || $revision == "$rev" ]] || { echo '::error::Revision mismatch'; exit 1; }
+            revision=$rev
+            src="zwrt-zte-zx279133-${dev}-squashfs-sysupgrade.bin"
+            dst="zwrt-${dev}-${rev}-squashfs-sysupgrade.bin"
+            [[ -s $src ]] || exit 1
+            mv "$src" "$dst"
+            files+=("$dst")
+          done
+          [[ ${#files[@]} -gt 0 && ${#files[@]} -eq $EXPECTED ]] || exit 1
+          sha256sum "${files[@]}"
+          tag="$(TZ=Asia/Shanghai date +%F)-${revision}"
+          args=("$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes "Firmware revision: $revision")
+          if [[ $PRERELEASE == true ]]; then
+            args+=(--prerelease)
           else
-            args=(
-              "$RELEASE_TAG"
-              ./*
-              --repo "$GITHUB_REPOSITORY"
-              --target "$GITHUB_SHA"
-              --title "ZWRT ZX279133 $RELEASE_TAG"
-              --generate-notes
-            )
-            if [ "$PRERELEASE" = "true" ]; then
-              args+=(--prerelease)
-            fi
-            gh release create "${args[@]}"
+            [[ ${#files[@]} -eq 2 ]] || { echo '::error::Both devices required for latest'; exit 1; }
+            args+=(--latest)
           fi
+          gh release create "${args[@]}"
