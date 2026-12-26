@@ -237,7 +237,7 @@ jobs:
       - name: Patch fwupdate (device-aware release image + default repo)
         run: |
           git apply "$GITHUB_WORKSPACE/patches/fwupdate/0001-fwupdate-device-image-and-default-repo.patch"
-          grep -n 'device_token\|uioprr/ZWRT' package/utils/fwupdate/files/fwupdate.uc package/utils/fwupdate/files/fwupdate.config
+          grep -n 'uioprr/ZWRT\|squashfs-sysupgrade' package/utils/fwupdate/files/fwupdate.uc package/utils/fwupdate/files/fwupdate.config
 
       - name: Set firmware version
         run: |
