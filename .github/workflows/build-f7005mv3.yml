@@ -26,9 +26,9 @@ on:
         default: false
         type: boolean
       upstream_ref:
-        description: '上游 fxfall/ZWRT 的同步分支（master / next）'
+        description: '上游 fxfall/ZWRT 的同步分支（master；上游已合并 next）'
         required: false
-        default: 'next'
+        default: 'master'
         type: string
       enable_ccache:
         description: '启用 ccache + dl 缓存加速（首次建缓存，后续编译大幅提速）'
