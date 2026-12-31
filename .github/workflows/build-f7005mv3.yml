@@ -136,43 +136,23 @@ jobs:
         id: sync
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/fxfall/ZWRT.git 2>/dev/null || \
             git remote set-url upstream https://github.com/fxfall/ZWRT.git
           UPSTREAM_REF="${{ inputs.upstream_ref }}"
-          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=next; fi
+          if [ -z "$UPSTREAM_REF" ]; then UPSTREAM_REF=master; fi
           echo "syncing upstream branch: $UPSTREAM_REF"
           git fetch --no-tags upstream "$UPSTREAM_REF"
-          if git merge-base --is-ancestor "upstream/${UPSTREAM_REF}" HEAD; then
-            echo "fork already contains upstream/${UPSTREAM_REF}"
-          else
-            echo "merging upstream/${UPSTREAM_REF} into fork"
-            if ! git merge --no-edit "upstream/${UPSTREAM_REF}"; then
-              echo "conflicts detected, resolving in favour of upstream"
-              while read -r f; do
-                [ -z "$f" ] && continue
-                if git cat-file -e "upstream/${UPSTREAM_REF}:$f" 2>/dev/null; then
-                  git checkout --theirs -- "$f"
-                  git add -- "$f"
-                else
-                  git rm -q -- "$f"
-                fi
-              done < <(git diff --name-only --diff-filter=U)
-              git commit --no-edit
-            fi
-          fi
-          echo "removing upstream helper workflows that we do not want"
-          git rm -q --ignore-unmatch \
-            .github/workflows/zwrt-ci-gate.yml \
-            .github/workflows/issue-auto-close-resolved.yml
-          if ! git diff --cached --quiet; then
-            git commit -m "ci: drop upstream helper workflows" --no-verify
-          fi
+          # 直接从上游最新源码编译：只保留本仓库的叠加层（configs / patches）
+          mkdir -p /tmp/overlay
+          cp -a configs patches /tmp/overlay/
+          git reset --hard "upstream/${UPSTREAM_REF}"
+          mkdir -p configs patches
+          cp -a /tmp/overlay/configs/. configs/
+          cp -a /tmp/overlay/patches/. patches/
           echo "--- build source ---"
           git log -1 --format='HEAD %h %ci %s'
           git log -1 --format="UPSTREAM %h %ci %s" "upstream/${UPSTREAM_REF}"
-          ls .github/workflows/
+          ls configs patches
           {
             echo "head=$(git rev-parse --short HEAD)"
             echo "upstream=$(git log -1 --format='%h' "upstream/${UPSTREAM_REF}")"
